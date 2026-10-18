@@ -33,7 +33,7 @@ HEADERS = {
     "User-Agent": _random_ua(),
     "Accept": "application/json, text/javascript, */*; q=0.01",
     "Accept-Language": "en-US,en;q=0.9",
-    "Accept-Encoding": "gzip, deflate, br",
+    "Accept-Encoding": "gzip, deflate",
     "Connection": "keep-alive",
     "X-Requested-With": "XMLHttpRequest",
     "Sec-Fetch-Dest": "empty",
@@ -494,9 +494,12 @@ NIFTY_INDICES_HEADERS = {
 }
 
 # Nifty Indices API endpoints
-NIFTY_INDEX_HISTORY_URL = "https://niftyindices.com/Backpage.aspx/getHistoricaldatatabletoString"
-NIFTY_INDEX_PE_PB_DIV_URL = "https://niftyindices.com/Backpage.aspx/getpepbHistoricaldataDBtoString"
-NIFTY_INDEX_TOTAL_RETURNS_URL = "https://niftyindices.com/Backpage.aspx/getTotalReturnIndexString"
+# The site migrated from ASP.NET WebMethods (/Backpage.aspx/<method>, responses
+# wrapped in {"d": "..."}) to MVC routes (/BackPage/<method>, bare JSON arrays)
+# around July 2026. The old .aspx routes now 302-redirect to a login page.
+NIFTY_INDEX_HISTORY_URL = "https://niftyindices.com/BackPage/getHistoricaldatatabletoString"
+NIFTY_INDEX_PE_PB_DIV_URL = "https://niftyindices.com/BackPage/getpepbHistoricaldataDBtoString"
+NIFTY_INDEX_TOTAL_RETURNS_URL = "https://niftyindices.com/BackPage/getTotalReturnIndexString"
 
 
 # Shared NiftyIndices session instance
@@ -550,27 +553,52 @@ class NiftyIndicesSession:
         cinfo = f"{{'name':'{index_symbol}','startDate':'{start_date}','endDate':'{end_date}','indexName':'{index_symbol}'}}"
         return {"cinfo": cinfo}
     
-    def _post(self, url: str, data: dict) -> list:
+    @staticmethod
+    def _parse_response(response, url: str) -> list:
+        """Parse a Nifty Indices API response into a list of records.
+
+        Handles both the current MVC shape (bare JSON array, sometimes
+        double-encoded as a JSON string) and the legacy WebMethod shape
+        ({"d": "<json string>"}). Warns instead of silently returning []
+        so callers can tell 'no rows' from 'request failed'.
+        """
         import json
+        import sys
+
+        if response.status_code != 200:
+            print(
+                f"niftyterminal: {url} returned HTTP {response.status_code}",
+                file=sys.stderr,
+            )
+            return []
+        try:
+            result = response.json()
+            if isinstance(result, dict):
+                result = json.loads(result.get("d", "[]"))
+            if isinstance(result, str):
+                result = json.loads(result)
+            return result if isinstance(result, list) else []
+        except Exception as e:
+            print(f"niftyterminal: failed to parse response from {url}: {e}", file=sys.stderr)
+            return []
+
+    def _post(self, url: str, data: dict) -> list:
+        import sys
         try:
             response = self.session.post(url, json=data)
-            if response.status_code == 200:
-                result = response.json()
-                return json.loads(result.get("d", "[]"))
-        except Exception:
-            pass
-        return []
+        except Exception as e:
+            print(f"niftyterminal: request to {url} failed: {e}", file=sys.stderr)
+            return []
+        return self._parse_response(response, url)
 
     async def _apost(self, url: str, data: dict) -> list:
-        import json
+        import sys
         try:
             response = await self.asession.post(url, json=data)
-            if response.status_code == 200:
-                result = response.json()
-                return json.loads(result.get("d", "[]"))
-        except Exception:
-            pass
-        return []
+        except Exception as e:
+            print(f"niftyterminal: request to {url} failed: {e}", file=sys.stderr)
+            return []
+        return self._parse_response(response, url)
     
     def fetch_history(self, index_symbol: str, start_date: str, end_date: str) -> list:
         return self._post(NIFTY_INDEX_HISTORY_URL, self._build_cinfo(index_symbol, start_date, end_date))

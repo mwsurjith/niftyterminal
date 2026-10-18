@@ -826,3 +826,129 @@ async def get_stock_financials(symbol: str, consolidated: bool = None, period: s
     }
 
 
+# ---------------------------------------------------------------------------
+# Stock Historical Data (BSE)
+# ---------------------------------------------------------------------------
+
+BSE_STOCK_HISTORY_URL = (
+    "https://api.bseindia.com/BseIndiaAPI/api/StockpricesearchData/w"
+)
+
+_BSE_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+    "Referer": "https://www.bseindia.com/",
+    "Accept": "application/json, text/plain, */*",
+}
+
+
+def _parse_bse_date(date_str: str) -> str:
+    """Convert BSE response date 'DD/MM/YY' to YYYY-MM-DD."""
+    from datetime import datetime
+    try:
+        return datetime.strptime(date_str.strip(), "%d/%m/%y").strftime("%Y-%m-%d")
+    except ValueError:
+        return ""
+
+
+def _bse_num(value_str: str):
+    """Strip Indian-format commas and return float, or 0 on failure."""
+    return _parse_number(value_str) or 0
+
+
+async def get_stock_historical_data(
+    bse_code: str,
+    start_date: str,
+    end_date: str = None,
+) -> dict:
+    """
+    Get historical price, volume, and delivery data for a stock via BSE.
+
+    Args:
+        bse_code:   BSE scrip code (e.g. "500325" for RELIANCE, "532540" for TCS).
+        start_date: Start date in YYYY-MM-DD format.
+        end_date:   End date in YYYY-MM-DD format (default: today).
+
+    Returns:
+        dict with keys:
+          ``"symbol"``       — NSE symbol (from BSE metadata)
+          ``"scripName"``    — company name
+          ``"bseCode"``      — BSE scrip code
+          ``"historicalData"`` — list of daily records sorted newest-first, each with:
+              date, open, high, low, close, vwap, volume, turnover, trades,
+              deliveryQty, deliveryPerc, spreadHL, spreadCO.
+    """
+    from datetime import datetime
+
+    try:
+        start_dt = datetime.strptime(start_date, "%Y-%m-%d")
+    except ValueError:
+        return {}
+
+    if end_date:
+        try:
+            end_dt = datetime.strptime(end_date, "%Y-%m-%d")
+        except ValueError:
+            return {}
+    else:
+        end_dt = datetime.now()
+
+    if start_dt > end_dt:
+        return {}
+
+    # BSE expects DD/MM/YYYY (URL-encoded as DD%2FMM%2FYYYY via params dict)
+    from_str = start_dt.strftime("%d/%m/%Y")
+    to_str = end_dt.strftime("%d/%m/%Y")
+
+    params = {
+        "MonthDate": from_str,
+        "YearDate": to_str,
+        "Scode": str(bse_code),
+        "Seg": "C",
+        "pageType": "0",
+        "rbType": "D",
+    }
+
+    try:
+        async with httpx.AsyncClient(headers=_BSE_HEADERS, follow_redirects=True) as client:
+            response = await client.get(BSE_STOCK_HISTORY_URL, params=params, timeout=15)
+            response.raise_for_status()
+            data = response.json()
+    except Exception:
+        return {}
+
+    stock_data = data.get("StockData") or []
+    if not stock_data:
+        return {}
+
+    records = []
+    for item in stock_data:
+        date = _parse_bse_date(item.get("Dates", ""))
+        if not date:
+            continue
+        records.append({
+            "date": date,
+            "open": _bse_num(item.get("qe_open")),
+            "high": _bse_num(item.get("qe_high")),
+            "low": _bse_num(item.get("qe_low")),
+            "close": _bse_num(item.get("qe_close")),
+            "vwap": _bse_num(item.get("WeightedPrice")),
+            "volume": _bse_num(item.get("no_of_shrs")),
+            "turnover": _bse_num(item.get("net_turnov")),
+            "trades": _bse_num(item.get("no_trades")),
+            "deliveryQty": _bse_num(item.get("Delivery_Qty")),
+            "deliveryPerc": _bse_num(item.get("Perc_Del_Qty")),
+            "spreadHL": _bse_num(item.get("SpreadHighLow")),
+            "spreadCO": _bse_num(item.get("SpreadOpenClose")),
+        })
+
+    # BSE returns newest-first already, but sort to guarantee order
+    records.sort(key=lambda r: r["date"], reverse=True)
+
+    return {
+        "symbol": data.get("scrip_id", ""),
+        "scripName": data.get("scripname", ""),
+        "bseCode": data.get("scrip_cd", str(bse_code)),
+        "historicalData": records,
+    }
+
+

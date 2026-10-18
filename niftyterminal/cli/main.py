@@ -859,6 +859,68 @@ def stock_annual_report(ctx, symbol, nature):
     _print_financial_statement(data, symbol.upper(), "Annual Report")
 
 
+@stock.command("history")
+@click.argument("bse_code")
+@click.option("--from", "from_date", required=True, metavar="YYYY-MM-DD", help="Start date.")
+@click.option("--to", "to_date", default=None, metavar="YYYY-MM-DD", help="End date (default: today).")
+@click.pass_context
+def stock_history(ctx, bse_code, from_date, to_date):
+    """Get historical price, volume, and delivery data for a stock (via BSE).
+
+    BSE_CODE is the BSE numeric scrip code (e.g. 500325 for RELIANCE, 532540 for TCS).
+
+    \b
+    Example:
+      niftyterminal stock history 532540 --from 2025-01-01
+      niftyterminal stock history 500325 --from 2025-01-01 --to 2025-06-30
+    """
+    try:
+        data = _run(niftyterminal.get_stock_historical_data(bse_code, from_date, to_date))
+    except NiftyTerminalError as e:
+        _die(str(e))
+
+    if not data:
+        _die(f"No historical data for BSE code '{bse_code}'. Check the code and date range.")
+
+    if ctx.obj["json"]:
+        click.echo(json.dumps(data, indent=2))
+        return
+
+    rows_data = data.get("historicalData", [])
+    if not rows_data:
+        click.echo("No data rows.")
+        return
+
+    label = data.get("symbol") or bse_code
+    scrip_name = data.get("scripName", "")
+    title = f"{label} ({scrip_name}) — Price History ({len(rows_data)} days)" if scrip_name else f"{label} — Price History ({len(rows_data)} days)"
+
+    columns = [
+        _col("Date", style="dim", no_wrap=True),
+        _col("Open", justify="right"),
+        _col("High", justify="right"),
+        _col("Low", justify="right"),
+        _col("Close", justify="right", style="bold yellow"),
+        _col("VWAP", justify="right"),
+        _col("Volume", justify="right", style="cyan"),
+        _col("Deliv %", justify="right"),
+    ]
+    rows = [
+        (
+            r.get("date", ""),
+            _num(r.get("open")),
+            _num(r.get("high")),
+            _num(r.get("low")),
+            _num(r.get("close")),
+            _num(r.get("vwap")),
+            _num(r.get("volume"), decimals=0),
+            _num(r.get("deliveryPerc")),
+        )
+        for r in rows_data
+    ]
+    _print_rich_table(title, columns, rows)
+
+
 def _print_financial_statement(data: dict, symbol: str, title: str):
     """
     Generic pretty-printer for balance sheet / cash flow / annual report.
